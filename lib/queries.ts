@@ -461,15 +461,22 @@ export async function getArticuloByIdForAdmin(id: string | number) {
 
   if (error || !data) {
     console.error("Error getArticuloByIdForAdmin:", error?.message);
+    // Respaldo SIN original_price: esa columna puede no existir todavía
+    // en Supabase. Antes este respaldo también la pedía, así que si
+    // faltaba, fallaban las dos consultas, la función devolvía null y
+    // la página de edición respondía 404 aunque el artículo existiera.
     const plain = await supabase
       .from("articulos_categoria")
       .select(
-        "id, title, slug, description, price, original_price, cover_image, published, category_id"
+        "id, title, slug, description, price, cover_image, published, category_id"
       )
       .eq("id", id)
       .maybeSingle();
-    if (plain.error || !plain.data) return null;
-    return { ...plain.data, category: null };
+    if (plain.error || !plain.data) {
+      console.error("Error getArticuloByIdForAdmin (respaldo):", plain.error?.message);
+      return null;
+    }
+    return { ...plain.data, original_price: null, category: null };
   }
 
   // @ts-expect-error — relación anidada en runtime

@@ -69,7 +69,7 @@ export default async function EditarArticuloPage({ params, searchParams }: Props
             title: articulo.title,
             description: articulo.description,
             price: articulo.price,
-            // @ts-expect-error columna opcional
+            // @ts-ignore columna opcional: puede no existir todavía en Supabase
             original_price: articulo.original_price ?? null,
             cover_image: articulo.cover_image,
             category_id: articulo.category_id,
