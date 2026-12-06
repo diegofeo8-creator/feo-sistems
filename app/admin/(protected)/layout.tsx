@@ -17,7 +17,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           <Link href="/admin" className="font-heading font-bold">
             Feo & Sistems — Admin
           </Link>
-          <nav aria-label="Navegación del panel" className="flex items-center gap-6">
+          <nav aria-label="Navegación del panel" className="flex items-center gap-4 sm:gap-6 flex-wrap justify-end">
             <Link href="/admin" className="font-heading text-sm text-paper/80 hover:text-accent">
               Casos
             </Link>
@@ -28,8 +28,14 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               Artículos
             </Link>
             <Link
-              href="/admin/articulos/nuevo"
+              href="/admin/casos/nuevo"
               className="font-heading text-sm font-semibold bg-accent text-bg px-3 py-1.5 rounded-sm hover:opacity-90"
+            >
+              + Nuevo caso
+            </Link>
+            <Link
+              href="/admin/articulos/nuevo"
+              className="font-heading text-sm font-semibold border border-accent text-accent px-3 py-1.5 rounded-sm hover:bg-accent hover:text-bg transition-colors"
             >
               + Nuevo artículo
             </Link>

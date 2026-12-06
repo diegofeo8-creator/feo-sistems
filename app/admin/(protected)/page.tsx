@@ -26,12 +26,20 @@ export default async function AdminDashboardPage({
 
       <div className="flex items-center justify-between mb-8 gap-4 flex-wrap">
         <h1 className="font-heading font-bold text-2xl">Casos ({servicios.length})</h1>
-        <Link
-          href="/"
-          className="font-heading text-sm font-semibold border border-border text-paper px-4 py-2 rounded-sm hover:border-accent hover:text-accent transition-colors"
-        >
-          ← Ir a la web pública
-        </Link>
+        <div className="flex items-center gap-3 flex-wrap">
+          <Link
+            href="/admin/casos/nuevo"
+            className="font-heading text-sm font-semibold bg-accent text-bg px-4 py-2 rounded-sm hover:opacity-90"
+          >
+            + Nuevo caso
+          </Link>
+          <Link
+            href="/"
+            className="font-heading text-sm font-semibold border border-border text-paper px-4 py-2 rounded-sm hover:border-accent hover:text-accent transition-colors"
+          >
+            ← Ir a la web pública
+          </Link>
+        </div>
       </div>
 
       {servicios.length === 0 ? (
