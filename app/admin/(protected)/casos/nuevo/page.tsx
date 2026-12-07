@@ -1,14 +1,18 @@
-import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { redirect } from "next/navigation";
+import RedirectClient from "@/components/admin/RedirectClient";
+
+export const dynamic = "force-dynamic";
 
 /**
- * Al entrar a + Nuevo caso:
- * 1) Crea un borrador en Supabase
- * 2) Redirige a la página de edición completa (misma que ya funciona al editar)
+ * + Nuevo caso:
+ * 1) Crea borrador en Supabase (servicios)
+ * 2) Redirige al editor con el id real, desde el CLIENTE
+ *    (mismo camino que "Editar" en el listado, que ya funciona)
  *
- * El redirect se hace acá en la página (Server Component), no dentro de una
- * Server Action invocada durante el render — eso era lo que tiraba el error.
+ * No usamos redirect() de servidor acá porque en este flujo
+ * (insert + redirect en la misma request) estaba tirando el
+ * Application error / Digest en producción.
  */
 export default async function NuevoCasoPage() {
   const supabase = await createClient();
@@ -21,7 +25,6 @@ export default async function NuevoCasoPage() {
     redirect("/admin/login");
   }
 
-  // Slug único simple para el borrador (se puede cambiar al guardar el título real)
   const slug = `borrador-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
   const { data, error } = await supabase
@@ -35,13 +38,15 @@ export default async function NuevoCasoPage() {
     .single();
 
   if (error || !data?.id) {
+    // Este redirect sí es seguro: vamos al listado con mensaje, sin otra página compleja
     redirect(
       `/admin?error=` +
         encodeURIComponent(error?.message ?? "No se pudo crear el borrador del caso.")
     );
   }
 
-  revalidatePath("/admin");
-  // Redirect directo desde el Server Component — patrón soportado por Next.js
-  redirect(`/admin/casos/${data.id}/editar`);
+  const editHref = `/admin/casos/${data.id}/editar`;
+
+  // Navegación cliente → misma ruta que el botón Editar del listado
+  return <RedirectClient href={editHref} />;
 }
