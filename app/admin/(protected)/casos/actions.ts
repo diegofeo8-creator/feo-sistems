@@ -173,7 +173,13 @@ export async function createCase(formData: FormData) {
   revalidatePath("/admin");
   revalidatePath("/Servicios");
   revalidatePath(`/Servicios/${slug}`);
-  redirect("/admin?success=" + encodeURIComponent(`Caso "${fields.title}" creado correctamente.`));
+  // Tras crear, ir directo a la página de edición del caso nuevo
+  // para poder subir fotos, videos (YouTube/Vimeo) y normativa
+  // sin tener que volver al listado y buscar el caso.
+  redirect(
+    `/admin/casos/${data.id}/editar?success=` +
+      encodeURIComponent(`Caso "${fields.title}" creado. Ya podés subir fotos, videos y normativa.`)
+  );
 }
 
 export async function updateCase(caseId: string, formData: FormData) {
