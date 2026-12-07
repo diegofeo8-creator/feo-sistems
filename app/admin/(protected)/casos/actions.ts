@@ -145,6 +145,37 @@ async function syncTags(caseId: string, tagsRaw: string) {
   }
 }
 
+/**
+ * Crea un borrador vacío y redirige a la página de edición completa
+ * (textos + galería + YouTube/Vimeo + normativa). Así "+ Nuevo caso"
+ * abre el mismo formulario que se usa al editar un caso existente.
+ */
+export async function createDraftCase() {
+  const { supabase } = await requireUser();
+
+  const slug = await uniqueSlug(supabase, `borrador-${Date.now()}`);
+
+  const { data, error } = await supabase
+    .from("servicios")
+    .insert({
+      title: "Nuevo caso (borrador)",
+      slug,
+      published: false,
+    })
+    .select("id")
+    .single();
+
+  if (error || !data) {
+    redirect(
+      `/admin?error=` +
+        encodeURIComponent(error?.message ?? "No se pudo crear el borrador del caso.")
+    );
+  }
+
+  revalidatePath("/admin");
+  redirect(`/admin/casos/${data.id}/editar`);
+}
+
 export async function createCase(formData: FormData) {
   await requireUser();
   const supabase = await createClient();
