@@ -1,7 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { uploadMedia, deleteMedia, setCoverImage, addExternalVideo } from "@/app/admin/(protected)/casos/actions";
+import { useRouter } from "next/navigation";
+import {
+  registerUploadedMedia,
+  deleteMedia,
+  setCoverImage,
+  addExternalVideo,
+} from "@/app/admin/(protected)/casos/actions";
+import { createClient } from "@/lib/supabase/client";
 import ConfirmSubmitButton from "@/components/admin/ConfirmSubmitButton";
 import type { Media } from "@/types";
 
@@ -10,6 +17,21 @@ interface MediaManagerProps {
   media: Media[];
   currentCoverImage?: string | null;
 }
+
+const ALLOWED_IMAGE_TYPES: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/avif": "avif",
+};
+const ALLOWED_VIDEO_TYPES: Record<string, string> = {
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+  "video/quicktime": "mov",
+};
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB — ya no pasa por Vercel
 
 function isDirectVideoUrl(url: string) {
   return /\.(mp4|webm|mov)(\?|$)/i.test(url);
@@ -22,12 +44,16 @@ function videoLabel(url: string) {
 }
 
 export default function MediaManager({ caseId, media, currentCoverImage }: MediaManagerProps) {
-  const uploadAction = uploadMedia.bind(null, caseId);
+  const router = useRouter();
   const externalVideoAction = addExternalVideo.bind(null, caseId);
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewIsVideo, setPreviewIsVideo] = useState(false);
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [pendingPreviews, setPendingPreviews] = useState<{ name: string; url: string; type: string }[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [progress, setProgress] = useState<string>("");
 
   const openPreview = useCallback((url: string, isVideo = false) => {
     setPreviewUrl(url);
@@ -39,7 +65,6 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
     setPreviewIsVideo(false);
   }, []);
 
-  // Cerrar modal con Escape
   useEffect(() => {
     if (!previewUrl) return;
     const onKey = (e: KeyboardEvent) => {
@@ -49,7 +74,6 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
     return () => window.removeEventListener("keydown", onKey);
   }, [previewUrl, closePreview]);
 
-  // Liberar object URLs al desmontar o cambiar selección
   useEffect(() => {
     return () => {
       pendingPreviews.forEach((p) => URL.revokeObjectURL(p.url));
@@ -59,6 +83,7 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
   function onFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     pendingPreviews.forEach((p) => URL.revokeObjectURL(p.url));
     const files = Array.from(e.target.files ?? []);
+    setPendingFiles(files);
     setPendingPreviews(
       files.map((f) => ({
         name: f.name,
@@ -66,6 +91,108 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
         type: f.type,
       }))
     );
+    setStatus(null);
+  }
+
+  async function handleUpload(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setStatus(null);
+
+    if (pendingFiles.length === 0) {
+      setStatus({ kind: "error", text: "Seleccioná al menos un archivo." });
+      return;
+    }
+
+    const form = e.currentTarget;
+    const alt = ((form.elements.namedItem("alt") as HTMLInputElement)?.value ?? "").slice(0, 300);
+    const caption = ((form.elements.namedItem("caption") as HTMLInputElement)?.value ?? "").slice(0, 500);
+
+    setUploading(true);
+    const supabase = createClient();
+    const registered: { url: string; type: "image" | "video"; alt: string; caption: string }[] = [];
+    const errors: string[] = [];
+
+    for (let i = 0; i < pendingFiles.length; i++) {
+      const file = pendingFiles[i];
+      setProgress(`Subiendo ${i + 1} de ${pendingFiles.length}: ${file.name}`);
+
+      const isImage = file.type in ALLOWED_IMAGE_TYPES;
+      const isVideo = file.type in ALLOWED_VIDEO_TYPES;
+
+      if (!isImage && !isVideo) {
+        errors.push(`"${file.name}": tipo no permitido.`);
+        continue;
+      }
+
+      const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES;
+      if (file.size > maxBytes) {
+        errors.push(
+          `"${file.name}": supera el máximo de ${Math.round(maxBytes / (1024 * 1024))} MB.`
+        );
+        continue;
+      }
+
+      const extension = ALLOWED_IMAGE_TYPES[file.type] ?? ALLOWED_VIDEO_TYPES[file.type];
+      const path = `${caseId}/${Date.now()}-${crypto.randomUUID()}.${extension}`;
+
+      // Subida directa al bucket — no pasa por Vercel
+      const { error: uploadError } = await supabase.storage
+        .from("case-media")
+        .upload(path, file, { contentType: file.type, upsert: false });
+
+      if (uploadError) {
+        errors.push(`"${file.name}": ${uploadError.message}`);
+        continue;
+      }
+
+      const { data: publicUrlData } = supabase.storage.from("case-media").getPublicUrl(path);
+      registered.push({
+        url: publicUrlData.publicUrl,
+        type: isVideo ? "video" : "image",
+        alt,
+        caption,
+      });
+    }
+
+    setProgress("Guardando en la base de datos…");
+
+    if (registered.length === 0) {
+      setUploading(false);
+      setProgress("");
+      setStatus({
+        kind: "error",
+        text: errors.length > 0 ? errors.join(" ") : "No se pudo subir ningún archivo.",
+      });
+      return;
+    }
+
+    // Solo URLs + textos a la Server Action (payload chico)
+    const result = await registerUploadedMedia(caseId, registered);
+
+    setUploading(false);
+    setProgress("");
+
+    if (!result.ok) {
+      setStatus({
+        kind: "error",
+        text:
+          result.message +
+          (errors.length > 0 ? ` Detalles de subida: ${errors.join(" ")}` : ""),
+      });
+      return;
+    }
+
+    const warn = errors.length > 0 ? ` Algunos fallaron: ${errors.join(" ")}` : "";
+    setStatus({ kind: "ok", text: result.message + warn });
+
+    // Limpiar selección y refrescar lista de medios del servidor
+    pendingPreviews.forEach((p) => URL.revokeObjectURL(p.url));
+    setPendingFiles([]);
+    setPendingPreviews([]);
+    const fileInput = form.elements.namedItem("file") as HTMLInputElement | null;
+    if (fileInput) fileInput.value = "";
+
+    router.refresh();
   }
 
   return (
@@ -92,7 +219,6 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
                   isCover ? "border-accent bg-accent/5" : "border-border"
                 }`}
               >
-                {/* Miniatura / preview */}
                 <button
                   type="button"
                   onClick={() => openPreview(m.url, m.type === "video")}
@@ -126,7 +252,6 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
                   </span>
                 </button>
 
-                {/* Info + acciones */}
                 <div className="flex flex-1 flex-col justify-between min-w-0 py-0.5">
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
@@ -174,14 +299,14 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
         </ul>
       )}
 
-      {/* Subida de uno o varios archivos */}
-      <form action={uploadAction} className="border border-border rounded-sm p-4 space-y-3">
+      {/* Subida cliente → Supabase Storage (sin pasar por Vercel) */}
+      <form onSubmit={handleUpload} className="border border-border rounded-sm p-4 space-y-3">
         <p className="font-heading text-sm text-paper" id="upload-heading">
           Subir imagen o vídeo propio
         </p>
         <p className="text-muted text-xs -mt-2">
-          Podés seleccionar varios archivos a la vez. El tipo (imagen o vídeo) se detecta solo.
-          Máx. 8 MB por imagen / 15 MB por vídeo. Alt y pie se aplican al lote (opcionales).
+          Los archivos se suben directo a Supabase (no pasan por el servidor de la web). Podés
+          seleccionar varios a la vez. Máx. 8 MB por imagen / 50 MB por vídeo.
         </p>
         <div>
           <label htmlFor="media-file" className="sr-only">
@@ -194,13 +319,13 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
             multiple
             accept="image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime"
             required
+            disabled={uploading}
             aria-describedby="upload-heading"
             className="text-sm text-paper"
             onChange={onFileChange}
           />
         </div>
 
-        {/* Vista previa local antes de subir */}
         {pendingPreviews.length > 0 && (
           <div>
             <p className="font-heading text-xs text-muted mb-2">
@@ -239,6 +364,7 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
             id="media-alt"
             name="alt"
             placeholder="Texto alternativo para el lote (opcional)"
+            disabled={uploading}
             className="w-full bg-surface border border-border rounded-sm px-3 py-2 text-sm text-paper"
           />
         </div>
@@ -250,18 +376,34 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
             id="media-caption"
             name="caption"
             placeholder="Pie de foto para el lote (opcional)"
+            disabled={uploading}
             className="w-full bg-surface border border-border rounded-sm px-3 py-2 text-sm text-paper"
           />
         </div>
+
+        {progress && <p className="text-muted text-xs">{progress}</p>}
+        {status && (
+          <p
+            className={
+              status.kind === "ok"
+                ? "text-accent text-sm"
+                : "text-red-300 text-sm"
+            }
+          >
+            {status.text}
+          </p>
+        )}
+
         <button
           type="submit"
-          className="font-heading text-sm font-semibold bg-accent text-bg px-4 py-2 rounded-sm hover:opacity-90"
+          disabled={uploading || pendingFiles.length === 0}
+          className="font-heading text-sm font-semibold bg-accent text-bg px-4 py-2 rounded-sm hover:opacity-90 disabled:opacity-50"
         >
-          Subir archivo(s)
+          {uploading ? "Subiendo…" : "Subir archivo(s)"}
         </button>
       </form>
 
-      {/* Enlace a YouTube / Vimeo */}
+      {/* Enlace a YouTube / Vimeo — sin cambios */}
       <form action={externalVideoAction} className="border border-border rounded-sm p-4 space-y-3">
         <p className="font-heading text-sm text-paper" id="external-video-heading">
           Enlazar vídeo de YouTube o Vimeo
@@ -290,7 +432,7 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
           <input
             id="video-alt"
             name="alt"
-            placeholder="Título o descripción corta del vídeo (opcional)"
+            placeholder="Texto alternativo (opcional)"
             className="w-full bg-surface border border-border rounded-sm px-3 py-2 text-sm text-paper"
           />
         </div>
@@ -313,7 +455,6 @@ export default function MediaManager({ caseId, media, currentCoverImage }: Media
         </button>
       </form>
 
-      {/* Lightbox de previsualización grande */}
       {previewUrl && (
         <div
           role="dialog"

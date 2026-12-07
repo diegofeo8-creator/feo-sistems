@@ -256,79 +256,69 @@ const ALLOWED_VIDEO_TYPES: Record<string, string> = {
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB
 const MAX_VIDEO_BYTES = 15 * 1024 * 1024; // 15 MB — igual al límite de Server Actions en next.config.js
 
-// Sube una imagen o vídeo al bucket "case-media" y crea el registro
-// correspondiente en la tabla media.
-export async function uploadMedia(caseId: string, formData: FormData) {
-  const { supabase } = await requireUser();
-  // Soporta uno o muchos archivos: <input name="file" multiple />
-  const rawFiles = formData.getAll("file");
-  const files = rawFiles.filter((f): f is File => f instanceof File && f.size > 0);
-  const alt = ((formData.get("alt") as string) ?? "").slice(0, 300);
-  const caption = ((formData.get("caption") as string) ?? "").slice(0, 500);
+// Registra en la BD URLs de archivos YA subidos al bucket "case-media"
+// desde el navegador. No recibe File/binarios: así no chocamos con el
+// límite de 4.5 MB de payload de las Server Actions en Vercel.
+export type RegisteredMediaItem = {
+  url: string;
+  type: "image" | "video";
+  alt?: string;
+  caption?: string;
+};
 
+export async function registerUploadedMedia(
+  caseId: string,
+  items: RegisteredMediaItem[]
+): Promise<{ ok: true; message: string } | { ok: false; message: string }> {
+  const { supabase } = await requireUser();
   const editarUrl = `/admin/casos/${caseId}/editar`;
 
-  if (files.length === 0) {
-    redirect(`${editarUrl}?error=${encodeURIComponent("No se seleccionó ningún archivo.")}`);
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: false, message: "No se recibió ninguna URL para registrar." };
   }
 
-  const errors: string[] = [];
-  let uploaded = 0;
+  // Validación mínima: solo http(s) y tipos conocidos
+  const cleaned: RegisteredMediaItem[] = [];
+  for (const item of items.slice(0, 30)) {
+    const url = (item.url ?? "").trim();
+    const type = item.type === "video" ? "video" : "image";
+    if (!/^https?:\/\//i.test(url)) continue;
+    cleaned.push({
+      url: url.slice(0, 2000),
+      type,
+      alt: (item.alt ?? "").slice(0, 300),
+      caption: (item.caption ?? "").slice(0, 500),
+    });
+  }
+
+  if (cleaned.length === 0) {
+    return { ok: false, message: "Ninguna URL válida para guardar." };
+  }
+
+  let inserted = 0;
   let firstImageUrl: string | null = null;
+  const errors: string[] = [];
 
-  for (const file of files) {
-    const isImage = file.type in ALLOWED_IMAGE_TYPES;
-    const isVideo = file.type in ALLOWED_VIDEO_TYPES;
-
-    if (!isImage && !isVideo) {
-      errors.push(`"${file.name}": tipo no permitido.`);
-      continue;
-    }
-
-    const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES;
-    if (file.size > maxBytes) {
-      errors.push(
-        `"${file.name}": supera el máximo de ${Math.round(maxBytes / (1024 * 1024))} MB.`
-      );
-      continue;
-    }
-
-    const type = isVideo ? "video" : "image";
-    const extension = ALLOWED_IMAGE_TYPES[file.type] ?? ALLOWED_VIDEO_TYPES[file.type];
-    const path = `${caseId}/${Date.now()}-${randomUUID()}.${extension}`;
-
-    const { error: uploadError } = await supabase.storage
-      .from("case-media")
-      .upload(path, file, { contentType: file.type });
-
-    if (uploadError) {
-      errors.push(`"${file.name}": error en Storage (${uploadError.message}).`);
-      continue;
-    }
-
-    const { data: publicUrlData } = supabase.storage.from("case-media").getPublicUrl(path);
-
+  for (const item of cleaned) {
     const { error: insertError } = await supabase.from("media").insert({
       case_id: caseId,
-      type,
-      url: publicUrlData.publicUrl,
-      alt,
-      caption,
+      type: item.type,
+      url: item.url,
+      alt: item.alt || null,
+      caption: item.caption || null,
       order: 0,
     });
 
     if (insertError) {
-      errors.push(`"${file.name}": subido pero no guardado en BD (${insertError.message}).`);
+      errors.push(insertError.message);
       continue;
     }
-
-    uploaded += 1;
-    if (isImage && !firstImageUrl) {
-      firstImageUrl = publicUrlData.publicUrl;
+    inserted += 1;
+    if (item.type === "image" && !firstImageUrl) {
+      firstImageUrl = item.url;
     }
   }
 
-  // Primera imagen del lote como portada si el caso no tiene ninguna
   if (firstImageUrl) {
     const { data: currentCase } = await supabase
       .from("servicios")
@@ -348,21 +338,32 @@ export async function uploadMedia(caseId: string, formData: FormData) {
   revalidatePath("/Servicios");
   revalidatePath("/");
 
-  if (uploaded === 0) {
-    redirect(
-      `${editarUrl}?error=${encodeURIComponent(
-        errors.length > 0 ? errors.join(" ") : "No se pudo subir ningún archivo."
-      )}`
-    );
+  if (inserted === 0) {
+    return {
+      ok: false,
+      message: errors.length > 0 ? errors.join(" ") : "No se pudo guardar ningún archivo.",
+    };
   }
 
   const okMsg =
-    uploaded === 1
-      ? "1 archivo subido correctamente."
-      : `${uploaded} archivos subidos correctamente.`;
+    inserted === 1
+      ? "1 archivo registrado correctamente."
+      : `${inserted} archivos registrados correctamente.`;
   const warn = errors.length > 0 ? ` Algunos fallaron: ${errors.join(" ")}` : "";
-  redirect(`${editarUrl}?success=${encodeURIComponent(okMsg + warn)}`);
+  return { ok: true, message: okMsg + warn };
 }
+
+/** @deprecated La subida de bytes ya no pasa por el servidor. Usar registerUploadedMedia. */
+export async function uploadMedia(caseId: string, _formData: FormData) {
+  const editarUrl = `/admin/casos/${caseId}/editar`;
+  redirect(
+    `${editarUrl}?error=` +
+      encodeURIComponent(
+        "La subida de archivos ahora se hace desde el navegador. Recargá la página e intentá de nuevo."
+      )
+  );
+}
+
 
 /**
  * Enlaza un vídeo externo (YouTube o Vimeo) sin subirlo a Storage.
