@@ -145,37 +145,6 @@ async function syncTags(caseId: string, tagsRaw: string) {
   }
 }
 
-/**
- * Crea un borrador vacío y redirige a la página de edición completa
- * (textos + galería + YouTube/Vimeo + normativa). Así "+ Nuevo caso"
- * abre el mismo formulario que se usa al editar un caso existente.
- */
-export async function createDraftCase() {
-  const { supabase } = await requireUser();
-
-  const slug = await uniqueSlug(supabase, `borrador-${Date.now()}`);
-
-  const { data, error } = await supabase
-    .from("servicios")
-    .insert({
-      title: "Nuevo caso (borrador)",
-      slug,
-      published: false,
-    })
-    .select("id")
-    .single();
-
-  if (error || !data) {
-    redirect(
-      `/admin?error=` +
-        encodeURIComponent(error?.message ?? "No se pudo crear el borrador del caso.")
-    );
-  }
-
-  revalidatePath("/admin");
-  redirect(`/admin/casos/${data.id}/editar`);
-}
-
 export async function createCase(formData: FormData) {
   await requireUser();
   const supabase = await createClient();
@@ -204,9 +173,7 @@ export async function createCase(formData: FormData) {
   revalidatePath("/admin");
   revalidatePath("/Servicios");
   revalidatePath(`/Servicios/${slug}`);
-  // Tras crear, ir directo a la página de edición del caso nuevo
-  // para poder subir fotos, videos (YouTube/Vimeo) y normativa
-  // sin tener que volver al listado y buscar el caso.
+  // Después de crear, ir a la edición del caso para subir fotos, videos y normativa
   redirect(
     `/admin/casos/${data.id}/editar?success=` +
       encodeURIComponent(`Caso "${fields.title}" creado. Ya podés subir fotos, videos y normativa.`)
